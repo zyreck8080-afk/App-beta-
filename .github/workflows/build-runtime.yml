@@ -1,0 +1,80 @@
+# Build librexruntime.so for Android arm64 (ReXGlue SDK v0.10.1 + save fix)
+name: Build librexruntime.so (Android arm64)
+on:
+  workflow_dispatch:
+jobs:
+  build-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Install host tools (ninja, patch)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build patch
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install NDK 28.2.13676358 and CMake 3.31.6
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "cmake;3.31.6"
+          ls "$ANDROID_HOME/ndk/28.2.13676358/build/cmake/android.toolchain.cmake"
+          "$ANDROID_HOME/cmake/3.31.6/bin/cmake" --version
+      - name: Clone ReXGlue SDK (v0.10.1, commit 546a082)
+        run: |
+          git clone --recurse-submodules https://github.com/rexglue/rexglue-sdk.git rexglue-sdk
+          cd rexglue-sdk
+          git checkout 546a082
+          git submodule update --init --recursive
+          git log --oneline -1
+      - name: Clone ff13-lr-recomp (Android patches)
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/Lazaer-YZY/ff13-lr-recomp.git ff13
+          cd ff13
+          git sparse-checkout set patches/rexglue-sdk
+          ls patches/rexglue-sdk/*.patch | wc -l
+      - name: Apply ff13 Android patches (121)
+        run: |
+          cd rexglue-sdk
+          git -c user.name=ci -c user.email=ci@localhost am --quiet ../ff13/patches/rexglue-sdk/*.patch
+          echo "ff13 patches applied OK"
+          ls scripts/configure_android.sh
+      - name: Apply save fix (dangling string_view in XamContentCreateEx)
+        run: |
+          cd rexglue-sdk
+          sed -i 's/root_name = root_name\.value()/root_name = std::string(root_name.value())/' src/kernel/xam/xam_content.cpp
+          if ! grep -q '^#include <string>' src/kernel/xam/xam_content.cpp; then
+            sed -i '/#include <rex\/cvar.h>/i #include <string>\n' src/kernel/xam/xam_content.cpp
+          fi
+          grep -n "std::string(root_name.value())" src/kernel/xam/xam_content.cpp || { echo "ERROR: save fix NOT present in xam_content.cpp"; exit 1; }
+          grep -n '^#include <string>' src/kernel/xam/xam_content.cpp || { echo "ERROR: #include <string> missing"; exit 1; }
+      - name: Configure SDK for Android arm64
+        run: |
+          export NDK="$ANDROID_HOME/ndk/28.2.13676358"
+          export PATH="$ANDROID_HOME/cmake/3.31.6/bin:$PATH"
+          cd rexglue-sdk
+          cmake -S . -B out/build/android-arm64 -G Ninja -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release -DREXGLUE_USE_VULKAN=ON -DREXGLUE_ENABLE_TRACY=OFF -DREXGLUE_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/rexglue-android"
+      - name: Build and install
+        run: |
+          export PATH="$ANDROID_HOME/cmake/3.31.6/bin:$PATH"
+          cd rexglue-sdk
+          cmake --build out/build/android-arm64 --target install --parallel
+      - name: Verify librexruntime.so
+        run: |
+          find "$GITHUB_WORKSPACE/rexglue-android" -name "librexruntime.so" -type f
+          SO=$(find "$GITHUB_WORKSPACE/rexglue-android" -name "librexruntime.so" -type f | head -1)
+          test -n "$SO" || { echo "ERROR: librexruntime.so not found in install prefix"; exit 1; }
+          file "$SO"
+          "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" --file-header "$SO" | grep -i "aarch64" || { echo "ERROR: librexruntime.so is not AArch64"; exit 1; }
+          ls -l "$SO"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp "$SO" "$GITHUB_WORKSPACE/out/librexruntime.so"
+          sha256sum "$GITHUB_WORKSPACE/out/librexruntime.so"
+      - name: Upload librexruntime.so
+        uses: actions/upload-artifact@v4
+        with:
+          name: librexruntime-arm64
+          path: out/librexruntime.so
+          if-no-files-found: error
