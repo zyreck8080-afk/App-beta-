@@ -4,6 +4,20 @@
 # con el arreglo del guardado de Castle Crashers. NO recompila el juego entero
 # (eso requeriría el XEX y el codegen del port, que no es público).
 #
+# CAMBIO 29 Nov 2026 (v13): arreglo de fibras para Android (parches 0009 + 0021 de ff13).
+# La v12 (run 46267639595) FALLÓ en "Build and install" compilando
+# src/core/fiber_posix.cpp: getcontext/makecontext/swapcontext no existen
+# ("use of undeclared identifier") porque la libc de Android (Bionic) NO
+# implementa las funciones ucontext de POSIX. El parche 0009 de ff13
+# ("core(android): aarch64 fiber switch (Bionic has no ucontext functions)")
+# reemplaza el cambio de fibras por una rutina en ensamblador aarch64 que
+# guarda/restaura los registros callee-saved (x19-x30, d8-d15) y el SP; el
+# parche 0021 añade guardar/restaurar FPCR (modo de redondeo del guest).
+# Verificado: ambos parches aplican limpio sobre el SDK v0.10.1 (546a082)
+# y las URLs raw de GitHub responden 200. Se descargan y se aplican con
+# `git apply` + greps de verificación. Es un cambio quirúrgico de 2 archivos
+# (fiber.h + fiber_posix.cpp), NO el set completo de 121 parches.
+#
 # CAMBIO 29 Nov 2026 (v12): arreglo de compilación Android libc++ (parche 0006 de ff13).
 # La v11 (run 46265954771) FALLÓ en "Build and install" con un error de Clang
 # en include/rex/chrono/chrono.h:131 y 154:
@@ -174,6 +188,26 @@ jobs:
           test "$(grep -c 'REX_PLATFORM_MAC || REX_PLATFORM_ANDROID' include/rex/string/numeric.h)" -eq 4 \
             || { echo "ERROR: numeric.h Android guards NOT applied (expected 4)"; exit 1; }
 
+      - name: Apply Android fiber switch (ff13 patches 0009 + 0021)
+        # Bionic no tiene getcontext/makecontext/swapcontext (ucontext). El
+        # parche 0009 reemplaza el cambio de fibras por una rutina en
+        # ensamblador aarch64 (guarda x19-x30, d8-d15 y el SP); el 0021 añade
+        # guardar/restaurar FPCR. Verificado: ambos aplican limpio sobre el
+        # SDK v0.10.1 (546a082). Se descargan del repo público de ff13 y se
+        # aplican con git apply + greps de verificación.
+        run: |
+          cd rexglue-sdk
+          curl -sL "https://raw.githubusercontent.com/Lazaer-YZY/ff13-lr-recomp/main/patches/rexglue-sdk/0009-core-android-aarch64-fiber-switch-Bionic-has-no-ucon.patch" -o /tmp/0009-fiber.patch
+          curl -sL "https://raw.githubusercontent.com/Lazaer-YZY/ff13-lr-recomp/main/patches/rexglue-sdk/0021-core-android-save-restore-FPCR-in-the-aarch64-fiber-.patch" -o /tmp/0021-fpcr.patch
+          grep -q "aarch64 fiber switch" /tmp/0009-fiber.patch || { echo "ERROR: patch 0009 download failed"; exit 1; }
+          grep -q "save/restore FPCR" /tmp/0021-fpcr.patch || { echo "ERROR: patch 0021 download failed"; exit 1; }
+          git apply /tmp/0009-fiber.patch
+          git apply /tmp/0021-fpcr.patch
+          grep -n "rex_fiber_switch" src/core/fiber_posix.cpp \
+            || { echo "ERROR: fiber switch NOT applied"; exit 1; }
+          grep -n "void* sp_ = nullptr" include/rex/thread/fiber.h \
+            || { echo "ERROR: fiber.h sp_ NOT applied"; exit 1; }
+
       - name: Pin SDL to 8bf3b72 (match original SDL 3.5.0) and fix x11-xcb for Android
         # 1) El runtime original usa SDL 3.5.0 (rama main, commit 8bf3b72) y el
         #    dex trae el Java de esa versión; el submódulo trae 3.4.x (147a8ee).
@@ -246,7 +280,7 @@ jobs:
           echo "=== exported JNI/SDL symbols (all 5 must be present) ==="
           "$NM" -D --defined-only "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -E ' (JNI_OnLoad|SDL_WasInit|SDL_PushEvent|SDL_GetWindowID|SDL_GetKeyboardFocus)$' || true
           for SYM in JNI_OnLoad SDL_WasInit SDL_PushEvent SDL_GetWindowID SDL_GetKeyboardFocus; do
-            "$NM" -D --defined-only "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -q " $SYM\$" \
+            "$NM" -D --defined-only "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -q " $SYM$" \
               || { echo "ERROR: $SYM NOT exported by librexruntime.so"; exit 1; }
           done
           echo "=== version string ==="
