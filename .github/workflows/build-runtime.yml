@@ -280,11 +280,11 @@ jobs:
           echo "=== exported JNI/SDL symbols (all 5 must be present) ==="
           "$NM" -D --defined-only "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -E ' (JNI_OnLoad|SDL_WasInit|SDL_PushEvent|SDL_GetWindowID|SDL_GetKeyboardFocus)$' || true
           for SYM in JNI_OnLoad SDL_WasInit SDL_PushEvent SDL_GetWindowID SDL_GetKeyboardFocus; do
-            "$NM" -D --defined-only "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -q " $SYM$" \
+            "$NM" -D --defined-only "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -q " $SYM\$" \
               || { echo "ERROR: $SYM NOT exported by librexruntime.so"; exit 1; }
           done
           echo "=== version string ==="
-          strings -a "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -o 'rexglue-v[^ ]*' | hea\d -3
+          strings -a "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -o 'rexglue-v[^ ]*' | head -3
 
       - name: Upload librexruntime.so
         uses: actions/upload-artifact@v4
