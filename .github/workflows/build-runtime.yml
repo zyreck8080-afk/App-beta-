@@ -4,6 +4,15 @@
 # con el arreglo del guardado de Castle Crashers. NO recompila el juego entero
 # (eso requeriría el XEX y el codegen del port, que no es público).
 #
+# CAMBIO 29 Nov 2026 (v11): arreglo del fetch de SDL. La v10 (run 46264890960)
+# FALLÓ en `git fetch origin 8bf3b72` con "fatal: couldn't find remote ref
+# 8bf3b72": GitHub no resuelve un SHA corto (7 caracteres) como ref para
+# fetch. El SHA completo del commit SDL 3.5.0 es
+# 8bf3b7215ad9fc3deb583c6a3a37c6c67f2e24e4 ("Sync SDL3 wiki -> header",
+# 2026-03-14, rama main de libsdl-org/SDL, verificado por API). Este build
+# usa el SHA completo. Todo lo demás de la v10 se mantiene (SDL estática,
+# NDK r29, SDL 3.5.0, arreglo x11-xcb, arreglo del guardado).
+#
 # CAMBIO 29 Nov 2026 (v10): SDL ESTÁTICA + NDK r29 + SDL 3.5.0 + arreglo x11-xcb.
 # La v9 (run 46262979867) FALLÓ en el configure de cmake con el error:
 #   "Package 'x11-xcb', required by 'virtual:world', not found"
@@ -130,7 +139,9 @@ jobs:
       - name: Pin SDL to 8bf3b72 (match original SDL 3.5.0) and fix x11-xcb for Android
         # 1) El runtime original usa SDL 3.5.0 (rama main, commit 8bf3b72) y el
         #    dex trae el Java de esa versión; el submódulo trae 3.4.x (147a8ee).
-        #    Se fija el submódulo a 8bf3b72 para igualar al original.
+        #    Se fija el submódulo a 8bf3b72 para igualar al original. NOTA: se
+        #    usa el SHA COMPLETO (40 caracteres) porque `git fetch origin` no
+        #    resuelve un SHA corto como ref (la v10 falló por eso).
         # 2) El SDK limpio falla el configure porque src/ui/CMakeLists.txt:151
         #    pide x11-xcb y wayland-client (librerías de escritorio Linux):
         #    el bloque `if(UNIX AND NOT APPLE)` también se cumple en Android.
@@ -139,8 +150,8 @@ jobs:
         run: |
           cd rexglue-sdk
           cd thirdparty/sdl3
-          git fetch origin 8bf3b72
-          git checkout 8bf3b72
+          git fetch origin 8bf3b7215ad9fc3deb583c6a3a37c6c67f2e24e4
+          git checkout 8bf3b7215ad9fc3deb583c6a3a37c6c67f2e24e4
           git log --oneline -1
           cd ../..
           grep -n "if(UNIX AND NOT APPLE)" src/ui/CMakeLists.txt
