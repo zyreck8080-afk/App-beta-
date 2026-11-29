@@ -4,6 +4,21 @@
 # con el arreglo del guardado de Castle Crashers. NO recompila el juego entero
 # (eso requeriría el XEX y el codegen del port, que no es público).
 #
+# CAMBIO 29 Nov 2026 (v14): arreglo de la verificación del parche de fibras.
+# La v13 (run 46271108903) FALLÓ en el paso "Apply Android fiber switch",
+# pero NO por el parche: ambos parches (0009 + 0021) se descargaron y
+# `git apply` terminó sin error, y el grep de rex_fiber_switch PASÓ
+# (encontró los matches en fiber_posix.cpp). Lo que falló fue la SEGUNDA
+# verificación: `grep -n "void\* sp_ = nullptr"` no encontró nada porque
+# el archivo en GitHub perdió la barra invertida al pegarse (`void*` sin
+# escapar es regex: `*` cuantifica la `d`, así que nunca casa con el
+# literal `void*` del archivo). El parche SÍ se había aplicado (git apply
+# es todo o nada). Arreglo: verificación sin barras invertidas —
+# `grep -n "sp_ = nullptr"` (casa con la línea `void* sp_ = nullptr;`
+# sin necesitar escapar el `*`). Lo mismo para el grep de símbolos del
+# paso Verify: `grep -F -q " $SYM"` (cadena fija, sin `$` escapado),
+# porque el pegado ya se comió una barra invertida antes.
+#
 # CAMBIO 29 Nov 2026 (v13): arreglo de fibras para Android (parches 0009 + 0021 de ff13).
 # La v12 (run 46267639595) FALLÓ en "Build and install" compilando
 # src/core/fiber_posix.cpp: getcontext/makecontext/swapcontext no existen
@@ -205,7 +220,9 @@ jobs:
           git apply /tmp/0021-fpcr.patch
           grep -n "rex_fiber_switch" src/core/fiber_posix.cpp \
             || { echo "ERROR: fiber switch NOT applied"; exit 1; }
-          grep -n "void* sp_ = nullptr" include/rex/thread/fiber.h \
+          # NOTA: sin escapar el `*` (el pegado en GitHub se lo come):
+          # "sp_ = nullptr" casa con la línea `void* sp_ = nullptr;`.
+          grep -n "sp_ = nullptr" include/rex/thread/fiber.h \
             || { echo "ERROR: fiber.h sp_ NOT applied"; exit 1; }
 
       - name: Pin SDL to 8bf3b72 (match original SDL 3.5.0) and fix x11-xcb for Android
@@ -280,7 +297,8 @@ jobs:
           echo "=== exported JNI/SDL symbols (all 5 must be present) ==="
           "$NM" -D --defined-only "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -E ' (JNI_OnLoad|SDL_WasInit|SDL_PushEvent|SDL_GetWindowID|SDL_GetKeyboardFocus)$' || true
           for SYM in JNI_OnLoad SDL_WasInit SDL_PushEvent SDL_GetWindowID SDL_GetKeyboardFocus; do
-            "$NM" -D --defined-only "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -q " $SYM\$" \
+            # grep -F (cadena fija): no usa regex ni barras invertidas.
+            "$NM" -D --defined-only "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -F -q " $SYM" \
               || { echo "ERROR: $SYM NOT exported by librexruntime.so"; exit 1; }
           done
           echo "=== version string ==="
