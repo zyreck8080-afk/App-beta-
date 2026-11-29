@@ -4,6 +4,23 @@
 # con el arreglo del guardado de Castle Crashers. NO recompila el juego entero
 # (eso requeriría el XEX y el codegen del port, que no es público).
 #
+# CAMBIO 29 Nov 2026 (v16): revisión antes de compilar (a pedido del usuario).
+# La v15 (run 46274078270) FALLÓ en "Build and install" compilando
+# src/core/threading_posix.cpp:277/297/352: `error: use of undeclared
+# identifier 'PTHREAD_MUTEX_ROBUST'` y 'pthread_mutex_consistent'. La libc
+# de Android (Bionic) NO tiene mutexes robustos de POSIX. El arreglo es el
+# parche 0008 de ff13 ("core(android): skip robust mutexes on Bionic"),
+# que cambia los 3 guardas `#if REX_PLATFORM_LINUX` por
+# `#if REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID` en threading_posix.cpp.
+# La revisión encontró además el parche 0003 de ff13 ("build(android):
+# link dl/log/android for rexcore instead of pthread/rt"): el CMakeLists
+# del SDK enlaza `pthread rt dl` en UNIX, pero en Bionic pthread/rt viven
+# en libc y no hay librt/libpthread que enlazar — el LINK fallaría justo
+# después de que la compilación pasara. Se añade también, de forma
+# preventiva. Verificado: 0007 + 0008 + 0003 aplican limpios juntos sobre
+# el SDK v0.10.1 (546a082) y las URLs raw responden 200. Es un cambio
+# quirúrgico, NO el set completo de 121 parches.
+#
 # CAMBIO 29 Nov 2026 (v15): pegamento de sistema Android (parche 0007 de ff13).
 # La v14 (run 46272821346) FALLÓ en "Build and install" compilando
 # src/core/threading_posix.cpp:48: `fatal error: 'rex/main_android.h'
@@ -254,6 +271,36 @@ jobs:
             || { echo "ERROR: main_android.h NOT applied"; exit 1; }
           grep -n "android_system.cpp" src/core/CMakeLists.txt \
             || { echo "ERROR: android_system.cpp NOT in CMakeLists"; exit 1; }
+
+      - name: Apply Android robust-mutex skip (ff13 patch 0008)
+        # Bionic no tiene PTHREAD_MUTEX_ROBUST ni pthread_mutex_consistent.
+        # Sin esto el build muere en threading_posix.cpp:277/297/352 (v15).
+        # El parche cambia los 3 guardas REX_PLATFORM_LINUX por
+        # REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID. Verificado: aplica
+        # limpio sobre el SDK v0.10.1 (546a082). Se descarga del repo público
+        # de ff13 y se aplica con git apply + grep de verificación.
+        run: |
+          cd rexglue-sdk
+          curl -sL "https://raw.githubusercontent.com/Lazaer-YZY/ff13-lr-recomp/main/patches/rexglue-sdk/0008-core-android-skip-robust-mutexes-on-Bionic.patch" -o /tmp/0008-robust-mutex.patch
+          grep -q "skip robust mutexes" /tmp/0008-robust-mutex.patch || { echo "ERROR: patch 0008 download failed"; exit 1; }
+          git apply /tmp/0008-robust-mutex.patch
+          grep -n "no robust mutexes" src/core/threading_posix.cpp \
+            || { echo "ERROR: robust mutex skip NOT applied"; exit 1; }
+
+      - name: Apply Android link fix (ff13 patch 0003)
+        # En Bionic pthread/rt viven en libc: no hay librt/libpthread que
+        # enlazar, así que el LINK fallaría con el `pthread rt dl` del SDK.
+        # El parche enlaza `dl log android` en su lugar. Añadido de forma
+        # preventiva por la revisión previa a la v16 (el error de link
+        # vendría justo después de que la compilación pasara). Verificado:
+        # aplica limpio sobre el SDK v0.10.1 (546a082) junto con el 0007.
+        run: |
+          cd rexglue-sdk
+          curl -sL "https://raw.githubusercontent.com/Lazaer-YZY/ff13-lr-recomp/main/patches/rexglue-sdk/0003-build-android-link-dl-log-android-for-rexcore-instea.patch" -o /tmp/0003-link.patch
+          grep -q "link dl/log/android" /tmp/0003-link.patch || { echo "ERROR: patch 0003 download failed"; exit 1; }
+          git apply /tmp/0003-link.patch
+          grep -n "dl log android" src/core/CMakeLists.txt \
+            || { echo "ERROR: Android link fix NOT applied"; exit 1; }
 
       - name: Pin SDL to 8bf3b72 (match original SDL 3.5.0) and fix x11-xcb for Android
         # 1) El runtime original usa SDL 3.5.0 (rama main, commit 8bf3b72) y el
