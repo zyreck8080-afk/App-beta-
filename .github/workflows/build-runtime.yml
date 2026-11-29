@@ -4,6 +4,30 @@
 # con el arreglo del guardado de Castle Crashers. NO recompila el juego entero
 # (eso requeriría el XEX y el codegen del port, que no es público).
 #
+# CAMBIO 29 Nov 2026 (v10): SDL ESTÁTICA + NDK r29 + SDL 3.5.0 + arreglo x11-xcb.
+# La v9 (run 46262979867) FALLÓ en el configure de cmake con el error:
+#   "Package 'x11-xcb', required by 'virtual:world', not found"
+#   en src/ui/CMakeLists.txt:151 (pkg_check_modules). El SDK limpio pide
+#   x11-xcb y wayland-client (librerías de escritorio Linux) porque el bloque
+#   `if(UNIX AND NOT APPLE)` también se cumple al compilar para Android.
+#   Los parches ff13 lo evitaban (parche 0001 detecta Android antes del
+#   UNIX genérico). El arreglo aquí: cambiar esa condición a
+#   `if(UNIX AND NOT APPLE AND NOT ANDROID)` con sed, sin tocar nada más.
+# Claude (analizando los binarios subidos) confirmó además:
+# - El runtime ORIGINAL usa SDL 3.5.0 (rama main, commit 8bf3b72) y NDK r29
+#   (clang 21); el dex trae el Java de esa versión. Este build fija el
+#   submódulo SDL a 8bf3b72 y usa NDK 29.0.13846066 para igualar al original.
+# - El log de la v9 mostró "Build Shared Library: OFF / Build Static
+#   Library: ON": el SDK limpio SÍ compila SDL estática (el FORCE funciona
+#   sin los parches ff13; el parche 0002 de ff13 es el que forzaba SDL
+#   compartida). Así que la v10 debe salir con SDL estática y JNI_OnLoad
+#   exportado. El paso Verify falla el build si JNI_OnLoad no está.
+# - El arreglo del guardado SÍ está en el recompilado (captura del lambda
+#   408 bytes vs 400 del original: string_view 16 -> std::string 24).
+# - El original NO está stripped: el lambda tiene nombre
+#   (xeXamContentCreate::$_0::operator(), 0x5b1f68, 0x208 bytes), entrada en
+#   0x5b19a8. Un parche binario es más viable de lo pensado, último recurso.
+#
 # CAMBIO 29 Nov 2026 (v9): SIN los 121 parches de ff13. Las compilaciones con
 # esos parches (runs 46237169235 y 46256721126) no arrancan el juego en el
 # teléfono del usuario: v7 pantalla negra al dar Play, v8 abre una pantalla
@@ -20,7 +44,7 @@
 # - Setup de runner (JDK/NDK/CMake vía sdkmanager): rexauto,
 #   .github/workflows/android.yml líneas 213-234 (setup-java@v4 temurin 17,
 #   sdkmanager "cmake;3.31.1" "ndk;27.2.12479018"). Aquí se usan las
-#   versiones que fija el port: NDK 28.2.13676358 y CMake 3.31.6.
+#   versiones que fija el port: NDK 29.0.13846066 y CMake 3.31.6.
 # - Arreglo del guardado: el cambio es el del parche propio
 #   patch-xamcontent-v0101-stringview.patch (verificado que aplica limpio en
 #   v0.10.0, v0.10.1 y en el commit 546a082). En el workflow se aplica con sed
@@ -38,11 +62,13 @@
 # - El build completo (`--target install`) compila todo el SDK; puede tardar
 #   30-60 min en el runner. Si es demasiado lento, cambiar el target a
 #   `rexruntime` y localizar la .so en el árbol de build.
-# - NOTA: el SDK v0.10.1 enlaza SDL3 (src/system/CMakeLists.txt:89) y el
-#   runtime original usaba libOpenSLES.so sin SDL. No hay opción CMake para
-#   quitar SDL, así que el APK seguirá llevando la libSDL3.so de este mismo
-#   build. Si el juego sigue sin abrir con este runtime limpio, el siguiente
-#   sospechoso es esa diferencia SDL/OpenSLES o la ABI del runtime.
+# - NOTA (corregida 29 Nov 2026): el SDK v0.10.1 enlaza SDL3
+#   (src/system/CMakeLists.txt:89). El SDK limpio YA fuerza SDL estática
+#   (thirdparty/CMakeLists.txt: SDL_SHARED OFF, SDL_STATIC ON) — el log de
+#   la v9 lo confirmó ("Build Shared Library: OFF / Build Static Library:
+#   ON"). El que forzaba SDL compartida era el parche 0002 de ff13. Con el
+#   SDK limpio el runtime lleva SDL adentro y exporta JNI_OnLoad, como el
+#   original, así que el APK ya NO necesita una libSDL3.so aparte.
 
 name: Build librexruntime.so (Android arm64)
 
@@ -65,11 +91,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Install NDK 28.2.13676358 and CMake 3.31.6
+      - name: Install NDK 29.0.13846066 and CMake 3.31.6
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "cmake;3.31.6"
-          ls "$ANDROID_HOME/ndk/28.2.13676358/build/cmake/android.toolchain.cmake"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.13846066" "cmake;3.31.6"
+          ls "$ANDROID_HOME/ndk/29.0.13846066/build/cmake/android.toolchain.cmake"
           "$ANDROID_HOME/cmake/3.31.6/bin/cmake" --version
 
       - name: Clone ReXGlue SDK (v0.10.1, commit 546a082)
@@ -101,15 +127,37 @@ jobs:
           grep -n '^#include <string>' src/kernel/xam/xam_content.cpp \
             || { echo "ERROR: #include <string> missing"; exit 1; }
 
+      - name: Pin SDL to 8bf3b72 (match original SDL 3.5.0) and fix x11-xcb for Android
+        # 1) El runtime original usa SDL 3.5.0 (rama main, commit 8bf3b72) y el
+        #    dex trae el Java de esa versión; el submódulo trae 3.4.x (147a8ee).
+        #    Se fija el submódulo a 8bf3b72 para igualar al original.
+        # 2) El SDK limpio falla el configure porque src/ui/CMakeLists.txt:151
+        #    pide x11-xcb y wayland-client (librerías de escritorio Linux):
+        #    el bloque `if(UNIX AND NOT APPLE)` también se cumple en Android.
+        #    Se añade `AND NOT ANDROID` (lo mismo que hace el parche 0001 de
+        #    ff13 al detectar Android antes del UNIX genérico).
+        run: |
+          cd rexglue-sdk
+          cd thirdparty/sdl3
+          git fetch origin 8bf3b72
+          git checkout 8bf3b72
+          git log --oneline -1
+          cd ../..
+          grep -n "if(UNIX AND NOT APPLE)" src/ui/CMakeLists.txt
+          sed -i 's/if(UNIX AND NOT APPLE)/if(UNIX AND NOT APPLE AND NOT ANDROID)/' src/ui/CMakeLists.txt
+          grep -n "if(UNIX AND NOT APPLE AND NOT ANDROID)" src/ui/CMakeLists.txt \
+            || { echo "ERROR: x11-xcb Android guard NOT applied"; exit 1; }
+
       - name: Configure SDK for Android arm64
         run: |
-          export NDK="$ANDROID_HOME/ndk/28.2.13676358"
+          export NDK="$ANDROID_HOME/ndk/29.0.13846066"
           export PATH="$ANDROID_HOME/cmake/3.31.6/bin:$PATH"
           cd rexglue-sdk
           cmake -S . -B out/build/android-arm64 -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_shared \
             -DCMAKE_BUILD_TYPE=Release -DREXGLUE_USE_VULKAN=ON -DREXGLUE_ENABLE_TRACY=OFF -DREXGLUE_BUILD_TESTS=OFF \
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON \
             -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/rexglue-android"
 
       - name: Build and install
@@ -118,40 +166,47 @@ jobs:
           cd rexglue-sdk
           cmake --build out/build/android-arm64 --target install --parallel
 
-      - name: Verify librexruntime.so and capture libSDL3.so
+      - name: Verify librexruntime.so (static SDL + JNI_OnLoad)
         run: |
           find "$GITHUB_WORKSPACE/rexglue-android" -name "librexruntime.so" -type f
           SO=$(find "$GITHUB_WORKSPACE/rexglue-android" -name "librexruntime.so" -type f | head -1)
           test -n "$SO" || { echo "ERROR: librexruntime.so not found in install prefix"; exit 1; }
           file "$SO"
-          "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" --file-header "$SO" | grep -i "aarch64" \
+          READELF="$ANDROID_HOME/ndk/29.0.13846066/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          NM="$ANDROID_HOME/ndk/29.0.13846066/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          "$READELF" --file-header "$SO" | grep -i "aarch64" \
             || { echo "ERROR: librexruntime.so is not AArch64"; exit 1; }
           ls -l "$SO"
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp "$SO" "$GITHUB_WORKSPACE/out/librexruntime.so"
           # Strip debug symbols to match the original runtime size (~12MB, not 83MB)
-          "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-debug --strip-unneeded "$GITHUB_WORKSPACE/out/librexruntime.so" || true
+          "$ANDROID_HOME/ndk/29.0.13846066/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-debug --strip-unneeded "$GITHUB_WORKSPACE/out/librexruntime.so" || true
           ls -l "$GITHUB_WORKSPACE/out/librexruntime.so"
           sha256sum "$GITHUB_WORKSPACE/out/librexruntime.so"
-          # Capture the libSDL3.so built by this same build (guaranteed ABI match)
-          echo "=== searching for libSDL3.so ==="
-          find "$GITHUB_WORKSPACE/rexglue-android" rexglue-sdk/out -name "libSDL3.so" -type f 2>/dev/null | head -5
-          SDL3=$(find "$GITHUB_WORKSPACE/rexglue-android" rexglue-sdk/out -name "libSDL3.so" -type f 2>/dev/null | head -1)
-          if [ -n "$SDL3" ]; then
-            echo "Found libSDL3.so: $SDL3"
-            cp "$SDL3" "$GITHUB_WORKSPACE/out/libSDL3.so"
-            ls -l "$GITHUB_WORKSPACE/out/libSDL3.so"
-            sha256sum "$GITHUB_WORKSPACE/out/libSDL3.so"
-          else
-            echo "WARNING: libSDL3.so NOT found in build tree"
-            find rexglue-sdk/out -name "*.so" -type f 2>/dev/null | head -20
+          # FAIL the build if SDL is still dynamic: the runtime must NOT need
+          # libSDL3.so (static SDL inside, like the original). A dynamic SDL
+          # means JNI_OnLoad never runs and the game shows a black screen.
+          echo "=== NEEDED (must NOT contain libSDL3.so) ==="
+          "$READELF" -d "$GITHUB_WORKSPACE/out/librexruntime.so" | grep NEEDED
+          if "$READELF" -d "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -q "libSDL3.so"; then
+            echo "ERROR: librexruntime.so still needs libSDL3.so (dynamic SDL) — JNI_OnLoad will not run"
+            exit 1
           fi
+          # FAIL the build if JNI_OnLoad is not exported: without it SDL never
+          # receives the JavaVM and SDL_CreateWindow fails (black screen).
+          echo "=== exported JNI/SDL symbols (all 5 must be present) ==="
+          "$NM" -D --defined-only "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -E ' (JNI_OnLoad|SDL_WasInit|SDL_PushEvent|SDL_GetWindowID|SDL_GetKeyboardFocus)$' || true
+          for SYM in JNI_OnLoad SDL_WasInit SDL_PushEvent SDL_GetWindowID SDL_GetKeyboardFocus; do
+            "$NM" -D --defined-only "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -q " $SYM\$" \
+              || { echo "ERROR: $SYM NOT exported by librexruntime.so"; exit 1; }
+          done
+          echo "=== version string ==="
+          strings -a "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -o 'rexglue-v[^ ]*' | head -3
 
-      - name: Upload librexruntime.so + libSDL3.so
+      - name: Upload librexruntime.so
         uses: actions/upload-artifact@v4
         with:
           name: librexruntime-arm64
           path: |
             out/librexruntime.so
-            out/libSDL3.so
           if-no-files-found: error
