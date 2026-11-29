@@ -4,6 +4,23 @@
 # con el arreglo del guardado de Castle Crashers. NO recompila el juego entero
 # (eso requeriría el XEX y el codegen del port, que no es público).
 #
+# CAMBIO 29 Nov 2026 (v12): arreglo de compilación Android libc++ (parche 0006 de ff13).
+# La v11 (run 46265954771) FALLÓ en "Build and install" con un error de Clang
+# en include/rex/chrono/chrono.h:131 y 154:
+#   "error: explicit specialization of undeclared template struct
+#    'clock_time_conversion'" (y redefinition en 154).
+# Causa: la libc++ del NDK (r28 y r29) NO expone std::chrono::clock_time_conversion
+# ni clock_cast, igual que la libc++ de Apple. El SDK solo declara el
+# respaldo (template primario + clock_cast) bajo `#ifdef __APPLE__`, así que en
+# Android las especializaciones de WinSystemClock/XSystemClock no tienen
+# plantilla primaria que especializar. Lo mismo pasa con std::from_chars de
+# punto flotante (include/rex/string/numeric.h). El parche 0006 de ff13
+# ("core(android): reuse the Apple libc++ workarounds for the NDK libc++")
+# lo arregla extendiendo los guardas a Android. Es un cambio quirúrgico de
+# 2 archivos (chrono.h + numeric.h), NO el set completo de 121 parches.
+# Los builds ff13 (runs 1 y 2) compilaron bien porque incluían este parche.
+# Se aplica con sed (equivalente al parche, verificado) + greps de verificación.
+#
 # CAMBIO 29 Nov 2026 (v11): arreglo del fetch de SDL. La v10 (run 46264890960)
 # FALLÓ en `git fetch origin 8bf3b72` con "fatal: couldn't find remote ref
 # 8bf3b72": GitHub no resuelve un SHA corto (7 caracteres) como ref para
@@ -135,6 +152,27 @@ jobs:
             || { echo "ERROR: save fix NOT present in xam_content.cpp"; exit 1; }
           grep -n '^#include <string>' src/kernel/xam/xam_content.cpp \
             || { echo "ERROR: #include <string> missing"; exit 1; }
+
+      - name: Apply Android libc++ workarounds (ff13 patch 0006)
+        # La libc++ del NDK no expone clock_time_conversion/clock_cast ni
+        # from_chars de punto flotante, igual que la de Apple. El SDK solo
+        # declara esos respaldos bajo __APPLE__ / REX_PLATFORM_MAC. Sin esto
+        # el build muere en chrono.h:131/154 (v11). Se extienden los guardas
+        # a Android, igual que el parche 0006 de ff13 (verificado: chrono.h
+        # tiene UN solo "#ifdef __APPLE__"; numeric.h tiene 4 "#if
+        # REX_PLATFORM_MAC", líneas 29/117/192/319).
+        run: |
+          cd rexglue-sdk
+          # 1) chrono.h: el respaldo de clock_time_conversion/clock_cast
+          #    también aplica en Android.
+          sed -i 's/#ifdef __APPLE__/#if defined(__APPLE__) || defined(__ANDROID__)/' include/rex/chrono/chrono.h
+          grep -n 'defined(__APPLE__) || defined(__ANDROID__)' include/rex/chrono/chrono.h \
+            || { echo "ERROR: chrono.h Android guard NOT applied"; exit 1; }
+          # 2) numeric.h: el from_chars portable de punto flotante también
+          #    aplica en Android (4 guardas REX_PLATFORM_MAC).
+          sed -i 's/#if REX_PLATFORM_MAC/#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID/g' include/rex/string/numeric.h
+          test "$(grep -c 'REX_PLATFORM_MAC || REX_PLATFORM_ANDROID' include/rex/string/numeric.h)" -eq 4 \
+            || { echo "ERROR: numeric.h Android guards NOT applied (expected 4)"; exit 1; }
 
       - name: Pin SDL to 8bf3b72 (match original SDL 3.5.0) and fix x11-xcb for Android
         # 1) El runtime original usa SDL 3.5.0 (rama main, commit 8bf3b72) y el
