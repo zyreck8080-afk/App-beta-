@@ -284,7 +284,7 @@ jobs:
               || { echo "ERROR: $SYM NOT exported by librexruntime.so"; exit 1; }
           done
           echo "=== version string ==="
-          strings -a "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -o 'rexglue-v[^ ]*' | head -3
+          strings -a "$GITHUB_WORKSPACE/out/librexruntime.so" | grep -o 'rexglue-v[^ ]*' | hea\d -3
 
       - name: Upload librexruntime.so
         uses: actions/upload-artifact@v4
