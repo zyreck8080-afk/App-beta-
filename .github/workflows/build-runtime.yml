@@ -4,6 +4,20 @@
 # con el arreglo del guardado de Castle Crashers. NO recompila el juego entero
 # (eso requeriría el XEX y el codegen del port, que no es público).
 #
+# CAMBIO 29 Nov 2026 (v15): pegamento de sistema Android (parche 0007 de ff13).
+# La v14 (run 46272821346) FALLÓ en "Build and install" compilando
+# src/core/threading_posix.cpp:48: `fatal error: 'rex/main_android.h'
+# file not found`. El SDK espera ese encabezado (declara
+# GetAndroidApiLevel()) pero no lo trae: lo crea el parche 0007 de ff13
+# ("core(android): add Android system glue and jthread flag"), que añade
+# include/rex/main_android.h + src/core/android_system.cpp y registra el
+# .cpp en src/core/CMakeLists.txt. Verificado: el parche aplica limpio
+# sobre el SDK v0.10.1 (546a082) y la URL raw responde 200. Las funciones
+# que android_system.cpp llama (memory::AndroidInitialize,
+# thread::AndroidInitialize) YA existen en el SDK (memory_posix.cpp:93,
+# threading_posix.cpp:73), así que enlaza bien. Es un cambio quirúrgico,
+# NO el set completo de 121 parches.
+#
 # CAMBIO 29 Nov 2026 (v14): arreglo de la verificación del parche de fibras.
 # La v13 (run 46271108903) FALLÓ en el paso "Apply Android fiber switch",
 # pero NO por el parche: ambos parches (0009 + 0021) se descargaron y
@@ -224,6 +238,22 @@ jobs:
           # "sp_ = nullptr" casa con la línea `void* sp_ = nullptr;`.
           grep -n "sp_ = nullptr" include/rex/thread/fiber.h \
             || { echo "ERROR: fiber.h sp_ NOT applied"; exit 1; }
+
+      - name: Apply Android system glue (ff13 patch 0007)
+        # threading_posix.cpp incluye <rex/main_android.h> pero el SDK no lo
+        # trae. El parche 0007 crea el encabezado (GetAndroidApiLevel) +
+        # android_system.cpp y lo registra en CMakeLists. Verificado: aplica
+        # limpio sobre el SDK v0.10.1 (546a082). Se descarga del repo público
+        # de ff13 y se aplica con git apply + greps de verificación.
+        run: |
+          cd rexglue-sdk
+          curl -sL "https://raw.githubusercontent.com/Lazaer-YZY/ff13-lr-recomp/main/patches/rexglue-sdk/0007-core-android-add-Android-system-glue-and-jthread-fla.patch" -o /tmp/0007-system-glue.patch
+          grep -q "Android system glue" /tmp/0007-system-glue.patch || { echo "ERROR: patch 0007 download failed"; exit 1; }
+          git apply /tmp/0007-system-glue.patch
+          grep -n "GetAndroidApiLevel" include/rex/main_android.h \
+            || { echo "ERROR: main_android.h NOT applied"; exit 1; }
+          grep -n "android_system.cpp" src/core/CMakeLists.txt \
+            || { echo "ERROR: android_system.cpp NOT in CMakeLists"; exit 1; }
 
       - name: Pin SDL to 8bf3b72 (match original SDL 3.5.0) and fix x11-xcb for Android
         # 1) El runtime original usa SDL 3.5.0 (rama main, commit 8bf3b72) y el
